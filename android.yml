@@ -1,0 +1,11 @@
+- name: Build debug APK
+  env:
+    FORCE_SKIA_BUILD: "1"
+  run: cargo apk2 build --target aarch64-linux-android --lib
+
+- name: Upload APK artifact
+  uses: actions/upload-artifact@v4
+  with:
+    name: rust-ai-chat-debug-apk
+    path: target/debug/apk/*.apk
+    if-no-files-found: error
