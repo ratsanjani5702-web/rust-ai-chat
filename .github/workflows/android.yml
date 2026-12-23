@@ -1,11 +1,48 @@
-- name: Build debug APK
-  env:
-    FORCE_SKIA_BUILD: "1"
-  run: cargo apk2 build --target aarch64-linux-android --lib
+name: Android
 
-- name: Upload APK artifact
-  uses: actions/upload-artifact@v4
-  with:
-    name: rust-ai-chat-debug-apk
-    path: target/debug/apk/*.apk
-    if-no-files-found: error
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup_ndk
+        with:
+          ndk-version: r27c
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-apk2
+        run: cargo install cargo-apk2 --locked
+
+      - name: Build debug APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup_ndk.outputs.ndk-path }}
+          FORCE_SKIA_BUILD: "1"
+        run: cargo apk2 build --target aarch64-linux-android --lib
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-ai-chat-debug-apk
+          path: target/debug/apk/*.apk
+          if-no-files-found: error
