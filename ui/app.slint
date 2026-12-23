@@ -1,1 +1,296 @@
+import { Button, LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
 
+export struct ChatItem {
+    role: string,
+    content: string,
+}
+
+export component MainWindow inherits Window {
+    title: "Rust AI Chat";
+    background: #121318;
+    default-font-size: 15px;
+
+    in-out property <[ChatItem]> messages: [];
+    in-out property <[string]> available-models: [];
+    in-out property <string> active-model-label: "No model selected";
+    in-out property <string> error-banner: "";
+    in-out property <string> models-status: "";
+    in-out property <string> draft-text: "";
+    in-out property <bool> is-streaming: false;
+    in-out property <bool> show-settings: false;
+
+    in-out property <string> base-url-input: "";
+    in-out property <string> api-key-input: "";
+    in-out property <string> model-id-input: "";
+    in-out property <string> system-prompt-input: "";
+    in-out property <string> temperature-input: "0.70";
+
+    callback send-clicked(string);
+    callback stop-clicked();
+    callback new-chat-clicked();
+    callback fetch-models-clicked(string, string);
+    callback save-settings-clicked(string, string, string, string, string);
+
+    // Internal callbacks triggered from background Tokio thread via invoke_from_event_loop
+    callback internal-update-last-assistant(string);
+    callback internal-stream-finished(string);
+    callback internal-set-models([string]);
+
+    VerticalLayout {
+        // Safe-area top margin for status bar / camera cutout
+        padding-top: 32px;
+        padding-bottom: 16px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+
+        // Top Bar
+        Rectangle {
+            height: 48px;
+            border-radius: 12px;
+            background: #1e2029;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 8px;
+                alignment: space-between;
+
+                Text {
+                    text: root.active-model-label;
+                    color: #f0f2f8;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Button {
+                    text: "New";
+                    clicked => { root.new-chat-clicked(); }
+                }
+
+                Button {
+                    text: "Settings";
+                    clicked => { root.show-settings = true; }
+                }
+            }
+        }
+
+        // Error / Status Banner
+        if root.error-banner != "" : Rectangle {
+            border-radius: 8px;
+            background: #472326;
+            border-width: 1px;
+            border-color: #a94442;
+
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+
+                Text {
+                    text: root.error-banner;
+                    color: #ffd6d6;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+
+                Button {
+                    text: "Dismiss";
+                    clicked => { root.error-banner = ""; }
+                }
+            }
+        }
+
+        // Message List
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            ListView {
+                for msg in root.messages : Rectangle {
+                    background: transparent;
+
+                    HorizontalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        alignment: msg.role == "user" ? end : start;
+
+                        Rectangle {
+                            max-width: root.width * 0.84;
+                            border-radius: 14px;
+                            background: msg.role == "user" ? #2f5fb3 : #222530;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: msg.role == "user" ? "You" : "Assistant";
+                                    color: msg.role == "user" ? #c9dcff : #9ba3b5;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: msg.content == "" ? "…" : msg.content;
+                                    color: #f4f6fb;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Input Bar
+        HorizontalLayout {
+            spacing: 8px;
+            height: 76px;
+
+            TextEdit {
+                text <=> root.draft-text;
+                horizontal-stretch: 1;
+                font-size: 15px;
+            }
+
+            if !root.is-streaming : Button {
+                text: "Send";
+                width: 76px;
+                primary: true;
+                clicked => {
+                    root.send-clicked(root.draft-text);
+                }
+            }
+
+            if root.is-streaming : Button {
+                text: "Stop";
+                width: 76px;
+                clicked => {
+                    root.stop-clicked();
+                }
+            }
+        }
+    }
+
+    // Settings Modal Overlay
+    if root.show-settings : Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #0b0c10e0;
+
+        Rectangle {
+            x: 14px;
+            y: 44px;
+            width: root.width - 28px;
+            height: root.height - 88px;
+            border-radius: 16px;
+            background: #1b1d26;
+            border-width: 1px;
+            border-color: #303445;
+
+            ScrollView {
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "Endpoint Settings";
+                        color: #ffffff;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+
+                    Text { text: "Base URL (e.g. http://192.168.1.100:11434/v1)"; color: #a7b0c2; font-size: 12px; }
+                    LineEdit {
+                        text <=> root.base-url-input;
+                        placeholder-text: "https://api.openai.com/v1";
+                    }
+
+                    Text { text: "API Key (optional for local servers)"; color: #a7b0c2; font-size: 12px; }
+                    LineEdit {
+                        text <=> root.api-key-input;
+                        input-type: InputType.password;
+                        placeholder-text: "sk-...";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            text: "Fetch Models";
+                            clicked => {
+                                root.fetch-models-clicked(root.base-url-input, root.api-key-input);
+                            }
+                        }
+                        Text {
+                            text: root.models-status;
+                            color: #9bb8e8;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    if root.available-models.length > 0 : VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Tap a model to select:"; color: #a7b0c2; font-size: 12px; }
+                        for m in root.available-models : Button {
+                            text: m;
+                            clicked => { root.model-id-input = m; }
+                        }
+                    }
+
+                    Text { text: "Model ID"; color: #a7b0c2; font-size: 12px; }
+                    LineEdit {
+                        text <=> root.model-id-input;
+                        placeholder-text: "llama3.2 / gpt-4o-mini / etc.";
+                    }
+
+                    Text { text: "System Prompt"; color: #a7b0c2; font-size: 12px; }
+                    TextEdit {
+                        text <=> root.system-prompt-input;
+                        height: 80px;
+                    }
+
+                    Text { text: "Temperature (0.0 – 2.0)"; color: #a7b0c2; font-size: 12px; }
+                    LineEdit {
+                        text <=> root.temperature-input;
+                        placeholder-text: "0.70";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        padding-top: 8px;
+
+                        Button {
+                            text: "Cancel";
+                            horizontal-stretch: 1;
+                            clicked => { root.show-settings = false; }
+                        }
+
+                        Button {
+                            text: "Save";
+                            primary: true;
+                            horizontal-stretch: 1;
+                            clicked => {
+                                root.save-settings-clicked(
+                                    root.base-url-input,
+                                    root.api-key-input,
+                                    root.model-id-input,
+                                    root.system-prompt-input,
+                                    root.temperature-input
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
